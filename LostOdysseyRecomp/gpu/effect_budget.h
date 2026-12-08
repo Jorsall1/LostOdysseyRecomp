@@ -10,7 +10,8 @@
 //   1: motion blur off, depth of field blur off (patches/graphics_effects.cpp, renderer tone-map weight)
 //   2: level 1 + Dynamic shadows Low (patches/shadow_budget.cpp, gpu/shadow_low.h: shadows only for the 12 largest casters on screen)
 // A level is dropped again after 5 s with the GPU under 70% of the budget (or under the budget with dynamic
-// resolution two rungs above its floor; level 2 only under 70%, and at least 30 s after its cut). Settings that already turn an effect off
+// resolution two rungs above its floor; level 2 only under 70%, and at least 30 s after its cut; after a cut inside a cutscene,
+// not before that cutscene ends). Settings that already turn an effect off
 // are untouched; the budget never turns one on. LO_EFFECT_BUDGET=0 turns it off, LO_EFFECT_BUDGET_MS=<ms> sets the
 // budget (0 = 84% of the frame time).
 //
@@ -45,6 +46,11 @@ struct Controller
     uint32_t windowFrames = 0, cutStrikes = 0, restoreStrikes = 0;
     double lastBusyMs = 0;
     bool started = false;
+    // Set by a cut taken inside a cutscene, cleared when the cutscene ends. While set, nothing is restored: Switch 2
+    // handheld logs 2026-11-23/24 (v0.2.0, turn 91): one 366 s cutscene went DoF off, shadows low, full, low, full,
+    // DoF on, DoF off, shadows low, full, DoF on - every restore re-cut 2-17 s later, each one a visible pop of the
+    // shadows or the blur in a close-up. Holding the cheaper level costs no frames and no rows.
+    bool cutInCutscene = false;
 
     // Once per CPU frame. Returns true when the level changed.
     // atFloor: dynamic resolution has no lower height left; cuts wait for it (turn 54: both reacted to the same
@@ -61,6 +67,7 @@ struct Controller
     {
         if (cutBudgetMs < budgetMs) cutBudgetMs = budgetMs;
         if (framesSinceDofChange < DofLagFrames) ++framesSinceDofChange;
+        if (!cutscene) cutInCutscene = false;
         if (!started) {
             started = true;
             Restart(nowNs, busyTotalNs);
@@ -92,11 +99,16 @@ struct Controller
                 else if (!lastRestore || nowNs - lastRestore >= 2 * RecutNs)
                     restoreHoldNs = RestoreHoldNs; // the last restore held for a minute
                 SetLevel(level + 1, nowNs);
+                if (cutscene) cutInCutscene = true;
                 return true;
             }
             return false;
         }
         cutStrikes = 0;
+        if (cutscene && cutInCutscene) {
+            restoreStrikes = 0; // restores wait for the cutscene's end
+            return false;
+        }
         const bool shadows = level >= 2;
         if (busyMs < budgetMs * RestoreShare || (resolutionSlack && !shadows && !cutscene && busyMs <= budgetMs)) {
             const uint64_t hold = shadows ? std::max(restoreHoldNs, ShadowRestoreHoldNs) : restoreHoldNs;

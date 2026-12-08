@@ -121,13 +121,40 @@ int main()
         CHECK(c.level == 0);                 // over 14 ms, frames on time: effects stay
         cut(3, 18.0);
         CHECK(c.level >= 1);                 // frames missed: cut as before
+        const uint32_t cutLevel = c.level;
         cut(40, 7.0);
-        CHECK(c.level == 0);                 // under 70%: back
-        cut(3, 18.0);
+        CHECK(c.level == cutLevel);          // turn 91: cut inside this cutscene, nothing back before its end
+        // The cutscene ends: restores run again (5 s hold already passed, 3 s of headroom).
+        for (double t = 0; t < 40; t += 1.0 / 60) {
+            c.Update(now, busy, 14.0, true, false, 0, false);
+            busy += uint64_t(7.0 * 1e6);
+            now += 16'666'667ull;
+        }
+        CHECK(c.level == 0);
+    }
+    {
+        // A cutscene entered with effects already cut (in gameplay) may restore them once; a cut inside it then
+        // holds the level for the rest of the cutscene.
+        eb::Controller c;
+        uint64_t now = 1'000'000'000ull, busy = 0;
+        Run(c, now, busy, 3, 18.0);
+        CHECK(c.level >= 1);
+        const auto scene = [&](double seconds, double gpuMs, bool slack = false) {
+            for (double t = 0; t < seconds; t += 1.0 / 60) {
+                c.Update(now, busy, 14.0, true, slack, 1000.0 / 60, true);
+                busy += uint64_t(gpuMs * 1e6);
+                now += 16'666'667ull;
+            }
+        };
+        scene(40, 7.0);
+        CHECK(c.level == 0);                 // no cut in this cutscene yet: back under 70%
+        scene(3, 18.0);
         CHECK(c.level >= 1);
         const uint32_t held = c.level;
-        cut(30, 13.0, true);
-        CHECK(c.level == held);              // under the budget with slack: no restore in a cutscene
+        scene(60, 7.0);
+        CHECK(c.level == held);              // cut in the cutscene: held
+        scene(30, 13.0, true);
+        CHECK(c.level == held);              // the slack does not restore either
     }
     CHECK(eb::BudgetMs(1000.0 / 60) > 13.9 && eb::BudgetMs(1000.0 / 60) < 14.1);
     if (failures) return 1;

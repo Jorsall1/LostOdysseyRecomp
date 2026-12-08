@@ -190,6 +190,19 @@ namespace apu
             return g_stream ? std::max(0, SDL_GetAudioStreamQueued(g_stream)) / FrameBytes() : 0;
         }
 
+#if LO_PLATFORM_SWITCH
+        // Below this many queued frames (~16 ms) the driver adds one guest frame per period.
+        constexpr uint32_t kRefillBelowFrames = kQueuedFrames / 2 - 1;
+        // A device that is open and playing: without one (no stream, paused, or ending) an
+        // empty queue is not an underrun, and the guest must keep the real-time rate.
+        bool OutputPlaying()
+        {
+            if (ShuttingDown()) return false;
+            std::lock_guard lock(g_deviceMutex);
+            return g_stream && g_device && !g_paused;
+        }
+#endif
+
         // Ends the driver thread and closes the device before the process does.
         // Registered with std::atexit in Init: newlib runs the exit handlers
         // before libnx's teardown unmounts the SD card, so by the time
@@ -319,7 +332,7 @@ namespace apu
                 constexpr auto framePeriod = std::chrono::microseconds(1000000ull * XAUDIO_NUM_SAMPLES / XAUDIO_SAMPLES_HZ);
                 auto next = std::chrono::steady_clock::now();
 #if LO_PLATFORM_SWITCH
-                uint64_t ticks = 0, dispatches = 0, stalls = 0;
+                uint64_t ticks = 0, dispatches = 0, stalls = 0, refills = 0;
                 double waitedMs = 0;
                 auto lastReport = next;
                 auto nextReport = next + std::chrono::seconds(10);
@@ -357,16 +370,25 @@ namespace apu
                     // period - the device keeps the queue it has and
                     // SubmitFrame's cap is what bounds it - and the queue is
                     // cleared only after a second of being full throughout.
+                    //
+                    // Turn 91 (v0.2.0 logs 2026-11-23/24, 1332-1352 s: stalls=1 then 2 in play,
+                    // queued_frames=9, drain_wait_ms ~9.3 s per 10 s, queue_drops=0): an output that
+                    // takes one frame at a time keeps the queue at the limit at every period start while
+                    // it drains normally, so "full at the start of each period" cleared a healthy queue
+                    // (a skip), and the empty queue then ran dry ~40 times a second for a minute. Only a
+                    // period in which the device took nothing counts toward the stall now.
                     const auto waitStart = std::chrono::steady_clock::now();
-                    bool queueFull = false;
+                    bool noProgress = false;
                     while (QueuedFrames() >= kQueuedFrames)
                     {
-                        queueFull = true;
                         const auto waitNow = std::chrono::steady_clock::now();
                         if (queueFullSince == std::chrono::steady_clock::time_point{})
                             queueFullSince = waitNow;
                         if (kBoundedDrainWait && waitNow - waitStart >= framePeriod)
+                        {
+                            noProgress = true; // full for this whole period
                             break; // the guest callback runs on time, whatever the output does
+                        }
                         if (waitNow - queueFullSince > kDrainStallTimeout)
                         {
                             std::lock_guard lock(g_deviceMutex);
@@ -385,7 +407,7 @@ namespace apu
                         // The queue holds about 21-43 ms: half a frame is fine, and fewer wakeups for the busy threads.
                         os::scheduling::PreciseSleepFor(std::chrono::microseconds(2500));
                     }
-                    if (!queueFull)
+                    if (!noProgress) // drained below the limit (or never full): not stuck
                         queueFullSince = std::chrono::steady_clock::time_point{};
                     waitedMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - waitStart).count();
 #else
@@ -455,16 +477,30 @@ namespace apu
                             g_boostFrames = std::min(g_boostFrames + 1, kMaxBoostFrames);
                     }
                     else
+                    {
                         dispatch(1);
+#if LO_PLATFORM_SWITCH
+                        // Turn 91: refill a queue that ran low (after a clear, a late wakeup or a
+                        // resume) with one extra guest frame per period instead of leaving it to clock
+                        // drift: the v0.2.0 logs show starved climbing by 200-440 per 10 s for 50-70 s
+                        // after each such event (crackle). In steady play the queue sits at 6-9 frames
+                        // and this never runs.
+                        if (QueuedFrames() < kRefillBelowFrames && OutputPlaying())
+                        {
+                            dispatch(1);
+                            ++refills;
+                        }
+#endif
+                    }
 #if LO_PLATFORM_SWITCH
                     ++ticks;
                     if (std::chrono::steady_clock::now() >= nextReport)
                     {
                         const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - lastReport).count();
                         if (!ShuttingDown())
-                            LOG_INFO("audio driver: {:.1f} s ticks={} dispatches={} submitted={} queued_frames={} drain_wait_ms={:.0f} stalls={}",
-                                elapsed, ticks, dispatches, g_framesSubmitted.load(), QueuedFrames(), waitedMs, stalls);
-                        ticks = dispatches = 0;
+                            LOG_INFO("audio driver: {:.1f} s ticks={} dispatches={} submitted={} queued_frames={} drain_wait_ms={:.0f} stalls={} refills={}",
+                                elapsed, ticks, dispatches, g_framesSubmitted.load(), QueuedFrames(), waitedMs, stalls, refills);
+                        ticks = dispatches = refills = 0;
                         waitedMs = 0;
                         lastReport = std::chrono::steady_clock::now();
                         nextReport = lastReport + std::chrono::seconds(10);

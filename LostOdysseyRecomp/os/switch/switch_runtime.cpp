@@ -734,21 +734,87 @@ void OnFatalSignal(int sig)
 #endif
 }
 
+// Turn 93: std::set_new_handler runs before bad_alloc is thrown, so code that catches bad_alloc (the driver pipeline
+// cache export) never got the chance. AllocationMayFail marks such code.
+thread_local int t_allocationMayFail = 0;
+// Given back to the heap at the first failed allocation, so that a small request that met a full heap goes on.
+constexpr size_t kMemoryReserve = size_t(64) << 20;
+std::atomic<void*> g_memoryReserve{nullptr};
+
+// Mallinfo and fake_heap_* say nothing about libounce's mimalloc heap (Switch 2).
+void ReadHeap(uint64_t& used, uint64_t& limit)
+{
+#if defined(__SWITCH2__)
+    limit = heapGetTotalSize();
+    const uint64_t free = heapGetFreeSize();
+    used = limit > free ? limit - free : 0;
+#else
+    used = uint64_t(mallinfo().uordblks);
+    limit = uint64_t(fake_heap_end - fake_heap_start);
+#endif
+}
+
 // A failed allocation (NVK, the guest's host heap, a std::vector) aborts through
 // std::terminate, which says nothing about running out of memory. Report it.
 void OutOfMemoryHandler()
 {
+    if (t_allocationMayFail > 0)
+        throw std::bad_alloc();
     u64 used = 0, total = 0;
     svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
     svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
-    char text[384];
-    const int length = std::snprintf(text, sizeof(text),
-        "\n=== Lost Odyssey Recomp out of memory (new_handler)\nunix time %llu\n"
-        "memory: process %llu of %llu MiB (heap limit %llu MiB)\n=== end of crash report\n",
-        (unsigned long long)std::time(nullptr), (unsigned long long)(used >> 20),
-        (unsigned long long)(total >> 20), (unsigned long long)(size_t(fake_heap_end - fake_heap_start) >> 20));
-    if (length > 0)
-        AppendCrashReport(text, std::min(size_t(length), sizeof(text) - 1));
+    uint64_t heapUsed = 0, heapLimit = 0;
+    ReadHeap(heapUsed, heapLimit);
+    // The largest block malloc still gives: a large one means that one huge request failed, not that memory ran out.
+    size_t largest = 0;
+    for (size_t size = size_t(1) << 30; size >= (size_t(64) << 10); size >>= 1)
+        if (void* block = std::malloc(size))
+        {
+            std::free(block);
+            largest = size;
+            break;
+        }
+    // Every thread gets one retry after the reserve went back (another thread may have released it meanwhile).
+    static thread_local bool retried = false;
+    const bool retry = !retried;
+    retried = true;
+
+    char text[1536];
+    size_t length = 0;
+    const auto add = [&](const char* format, auto... values) {
+        const int written = std::snprintf(text + length, sizeof(text) - length, format, values...);
+        if (written > 0)
+            length = std::min(length + size_t(written), sizeof(text) - 1);
+    };
+    add("\n=== Lost Odyssey Recomp out of memory (new_handler)%s\nunix time %llu\n",
+        retry ? ": reserve released, trying again" : "", (unsigned long long)std::time(nullptr));
+    add("memory: process %llu of %llu MiB, heap %llu of %llu MiB used, largest free block %llu KiB or more\nbacktrace:\n",
+        (unsigned long long)(used >> 20), (unsigned long long)(total >> 20), (unsigned long long)(heapUsed >> 20),
+        (unsigned long long)(heapLimit >> 20), (unsigned long long)(largest >> 10));
+    uintptr_t frame = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+    for (int depth = 0; depth < 20 && frame && (frame & 7) == 0; ++depth)
+    {
+        MemoryInfo info{};
+        u32 page = 0;
+        if (R_FAILED(svcQueryMemory(&info, &page, frame)) || !(info.perm & Perm_R))
+            break;
+        const auto* record = reinterpret_cast<const uintptr_t*>(frame);
+        const uintptr_t address = record[1];
+        if (address >= g_moduleBase && address < g_moduleEnd)
+            add("  elf+%#llx\n", (unsigned long long)(address - g_moduleBase));
+        else
+            add("  %#llx\n", (unsigned long long)address);
+        if (record[0] <= frame)
+            break;
+        frame = record[0];
+    }
+    add("=== end of %s\n", retry ? "memory report" : "crash report");
+    AppendCrashReport(text, length);
+    if (retry)
+    {
+        std::free(g_memoryReserve.exchange(nullptr));
+        return; // operator new tries again
+    }
     os::logger::DrainForExit();
     std::fflush(stderr);
     std::_Exit(1); // exit() would allocate on the way out
@@ -1454,6 +1520,9 @@ void Initialize(const std::filesystem::path& dataRoot)
     CaptureModuleRange();
     std::set_terminate(OnTerminate);
     std::set_new_handler(OutOfMemoryHandler); // a failed allocation reports itself
+#if defined(__SWITCH2__)
+    g_memoryReserve = std::malloc(kMemoryReserve);
+#endif
 
     // Horizon has no console behind stderr: keep the renderer's and the NVK
     // driver's own diagnostics (UnleashedRecomp-NX does the same), and copy
@@ -1462,6 +1531,13 @@ void Initialize(const std::filesystem::path& dataRoot)
     // reports are removed here, before anything of this session can append to
     // them (crash/hang/exit/crash_report append through RawAppend), and
     // stderr.log and early_boot.log are opened with "w".
+    // The one exception is the last crash report (turn 93): starting the game again after a crash removed the only
+    // record of it. crash_report.previous.txt stays until a later session crashes.
+    if (std::filesystem::exists(dataRoot / "crash_report.txt", ec))
+    {
+        std::filesystem::remove(dataRoot / "crash_report.previous.txt", ec);
+        std::filesystem::rename(dataRoot / "crash_report.txt", dataRoot / "crash_report.previous.txt", ec);
+    }
     for (const char* stale : {"stderr.previous.log", "crash.log", "crash_report.txt", "hang.log", "exit.log",
                               "cpu-samples.bin"})
         std::filesystem::remove(dataRoot / stale, ec);
@@ -1892,13 +1968,20 @@ std::string MemorySummary()
 #endif
     // The heap is where nearly everything lives (guest memory chunks, NVK
     // buffers, thread stacks); UsedMemorySize does not count it for us.
+    char text[224];
+#if defined(__SWITCH2__)
+    uint64_t heapUsed = 0, heapLimit = 0;
+    ReadHeap(heapUsed, heapLimit);
+    std::snprintf(text, sizeof(text), "heap in use %llu of %llu MiB, process %llu/%llu MiB%s",
+        static_cast<unsigned long long>(heapUsed >> 20), static_cast<unsigned long long>(heapLimit >> 20),
+#else
     const struct mallinfo heap = mallinfo();
     // libnx gives newlib's heap [fake_heap_start, fake_heap_end); the arena can grow up to that.
     const size_t heapLimit = size_t(fake_heap_end - fake_heap_start);
-    char text[224];
     std::snprintf(text, sizeof(text), "heap in use %llu MiB (arena %llu of %llu MiB), process %llu/%llu MiB%s",
         static_cast<unsigned long long>(size_t(heap.uordblks) >> 20), static_cast<unsigned long long>(size_t(heap.arena) >> 20),
         static_cast<unsigned long long>(heapLimit >> 20),
+#endif
         static_cast<unsigned long long>(used >> 20), static_cast<unsigned long long>(total >> 20), threads);
     if (const auto extra = g_memorySummaryExtra.load(std::memory_order_acquire))
         return text + extra();
@@ -1907,10 +1990,11 @@ std::string MemorySummary()
 
 void HeapUsage(uint64_t& used, uint64_t& limit)
 {
-    const struct mallinfo heap = mallinfo();
-    used = uint64_t(heap.uordblks);
-    limit = uint64_t(fake_heap_end - fake_heap_start);
+    ReadHeap(used, limit);
 }
+
+AllocationMayFail::AllocationMayFail() { ++t_allocationMayFail; }
+AllocationMayFail::~AllocationMayFail() { --t_allocationMayFail; }
 
 bool ReadClockRates(uint32_t& cpuHz, uint32_t& gpuHz, uint32_t& memoryHz)
 {

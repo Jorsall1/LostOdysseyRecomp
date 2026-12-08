@@ -639,6 +639,7 @@ namespace gpu::renderer
             uint32_t mipAddress = 0, mipBytes = 0; // stored mip chain, if uploaded
             uint64_t guestHash = 0, guestFullHash = 0;
             uint64_t checkedFrame = ~0ull;      // last frame this texture was bound
+            uint64_t trimSeenFrame = 0;         // TrimIdleTextures' first look at one not bound again yet
             uint64_t nextFullScanFrame = 0;
             uint32_t writeGeneration = 0;        // guest_writes generation at the last look
             uint64_t replacementPending = 0; // fingerprint of a mod replacement still being read
@@ -7266,6 +7267,10 @@ void main()
             {
                 namespace dpc = gpu::driver_pipeline_cache;
                 const size_t previous = driverCacheBytes;
+#if LO_PLATFORM_SWITCH
+                // The out of memory handler ended the game before the catch below could run (turn 93).
+                const os::switch_platform::AllocationMayFail allocationMayFail;
+#endif
 #if LO_PLATFORM_SWITCH2
                 // Switch 2 (turn 54): a loaded file was never rewritten, so after the
                 // turn 53 SPIR-V change (lean, early-Z twins) every launch compiled the
@@ -7284,6 +7289,16 @@ void main()
                     std::error_code ec;
                     std::filesystem::remove(driverCachePath, ec);
                     return fmt::format("{} bytes exceed the {} MB cap; file removed, rebuilt next launch", size, dpc::kMaxBytes >> 20);
+                }
+                // Turn 93: the export needs one block of 9/8 of the size (247 MB at the first rewrite of a 175 MB
+                // file). Late in a long session the heap has no such block to spare: skip it until the cache has
+                // grown by another quarter.
+                uint64_t heapUsed = 0, heapLimit = 0;
+                os::switch_platform::HeapUsage(heapUsed, heapLimit);
+                const uint64_t heapFree = heapLimit > heapUsed ? heapLimit - heapUsed : 0;
+                if (previous && heapFree < uint64_t(size) + size / 8 + (uint64_t(768) << 20)) {
+                    driverCacheBytes = size;
+                    return fmt::format("{} bytes not saved, {} MiB of heap free; keeping the file", size, heapFree >> 20);
                 }
 #else
 #if LO_PLATFORM_SWITCH
@@ -10407,6 +10422,44 @@ void main()
             // another path changed `textures`; its own erasures keep it in step.
             std::vector<TextureKey> textureSpans;
             uint64_t textureSpansVersion = 0;
+
+#if LO_PLATFORM_SWITCH2
+            // Turn 93: nothing dropped a texture the game stopped using, and GPU memory comes from the same heap as
+            // everything else (1.4 GB after boot, up to 2.5 GB later, then out of memory). With little heap
+            // left, textures not bound for a minute go, a few per second; one that comes back is uploaded again from
+            // guest memory. With enough heap left this does nothing but read the heap counters once a second.
+            void TrimIdleTextures()
+            {
+                constexpr uint64_t kInterval = 60, kIdleFrames = 3600, kLowHeap = uint64_t(768) << 20;
+                constexpr size_t kMaxPerPass = 48;
+                if (frame % kInterval) return;
+                uint64_t used = 0, limit = 0;
+                os::switch_platform::HeapUsage(used, limit);
+                if (!limit || limit - used >= kLowHeap) return;
+                size_t dropped = 0;
+                for (auto it = textures.begin(); it != textures.end() && dropped < kMaxPerPass;) {
+                    HostTexture& tex = *it->second;
+                    // checkedFrame is unset until the first bind after the upload: count from the first pass then.
+                    if (tex.checkedFrame == ~0ull && tex.trimSeenFrame == 0) tex.trimSeenFrame = frame;
+                    const uint64_t last = tex.checkedFrame == ~0ull ? tex.trimSeenFrame : tex.checkedFrame;
+                    // guestBytes 0: binds leave no mark, so its age is not known.
+                    if (tex.guestBytes == 0 || last + kIdleFrames > frame) { ++it; continue; }
+                    drawReuseEvictions += tex.drawReuseHeld;
+                    Gpu().retiredTextures.push_back(std::move(it->second));
+                    it = textures.erase(it);
+                    ++dropped;
+                }
+                if (!dropped) return;
+                ++texturesVersion;
+                trimmedTextures += dropped;
+                if (frame >= nextTrimLog) {
+                    nextTrimLog = frame + 1800;
+                    LOG_INFO("renderer: low memory ({} MiB of heap free): {} idle textures dropped so far, {} kept",
+                        (limit - used) >> 20, trimmedTextures, textures.size());
+                }
+            }
+            uint64_t trimmedTextures = 0, nextTrimLog = 0;
+#endif
 
             void InvalidateRange(uint32_t address, uint32_t size)
             {
@@ -15506,6 +15559,9 @@ void main()
                     plume::Deko3DBarrierTrace((frame + 1) % barrierTraceEvery == 0);
 #endif
                 ++frame; drawsThisFrame = 0; drops = {};
+#if LO_PLATFORM_SWITCH2
+                TrimIdleTextures();
+#endif
             }
             frame_generation::ResolveIdentity FgIdentity(const ResolvedSurface& rs) const
             {

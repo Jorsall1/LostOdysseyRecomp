@@ -37,6 +37,16 @@ namespace os::switch_platform
     void SetMemorySummaryExtra(std::string (*extra)());
     // Bytes of newlib's heap in use and the most it can grow to (MemorySummary's "heap in use").
     void HeapUsage(uint64_t& used, uint64_t& limit);
+    // While one lives, a failed operator new on this thread throws std::bad_alloc for the caller to handle, instead of
+    // ending the process with an out of memory report. For optional work only (the driver pipeline cache export).
+    class AllocationMayFail
+    {
+    public:
+        AllocationMayFail();
+        ~AllocationMayFail();
+        AllocationMayFail(const AllocationMayFail&) = delete;
+        AllocationMayFail& operator=(const AllocationMayFail&) = delete;
+    };
 
     // The CPU, GPU and memory clocks right now, in Hz (clkrst). A few IPC calls each time: not for every frame.
     // False (the ones not read left at 0) when clkrst is not available.
