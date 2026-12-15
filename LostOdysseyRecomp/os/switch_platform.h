@@ -100,6 +100,10 @@ namespace os::switch_platform
     uint64_t ProcessCoreMask();
     // Restricts the calling thread to `mask` (ideal core: its lowest). False if the kernel refused.
     bool RestrictCurrentThreadToCores(uint64_t mask);
+    // Switch 2: moves a host decoder thread (cutscene video, XMA audio) to cores 3-5, off the guest's cores 0-2,
+    // at priority 0x2B so the pipeline workers there (0x2C) cannot hold it off. LO_DECODER_CORES=0 leaves it alone.
+    // Returns whether it moved.
+    bool MoveDecoderThreadOffGuestCores(const char* name);
 
     // Appends to a file in the app folder through a file system session of this module's own, opened
     // in Initialize: no newlib, no allocation and none of libnx's shared file system sessions, so it

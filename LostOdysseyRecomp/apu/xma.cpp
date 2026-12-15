@@ -7,6 +7,9 @@
 #include <kernel/guest_address_space.h>
 #include <os/logger.h>
 #include <os/thread_name.h>
+#if LO_PLATFORM_SWITCH
+#include <os/switch_platform.h>
+#endif
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -638,6 +641,10 @@ namespace apu::xma
         void WorkerMain()
         {
             os::SetCurrentThreadName("XMA Decoder");
+#if LO_PLATFORM_SWITCH
+            LOG_NOTICE("xma: decoder thread on cores 3-5 at priority 0x2B: {}",
+                os::switch_platform::MoveDecoderThreadOffGuestCores("XMA Decoder") ? "yes" : "no");
+#endif
             while (g_running)
             {
                 bool didWork = false;
