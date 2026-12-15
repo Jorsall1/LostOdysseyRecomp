@@ -1,4 +1,6 @@
 #include <stdafx.h>
+#include <debug/save_load_watch.h>
+#include <string_view>
 #include "xam.h"
 #include "xdm.h"
 #include "function.h"
@@ -497,6 +499,8 @@ uint32_t XamContentCreateEx(uint32_t dwUserIndex, const char* szRootName, const 
     }
     LOG_INFO("content create '{}' mode={} -> {} disposition={} async={}", szRootName ? szRootName : "",
         dwContentFlags & 15, result, uint32_t(disposition), pOverlapped != nullptr);
+    if (result == 0 && (dwContentFlags & 15) == 3 && szRootName && std::string_view(szRootName) == "save")
+        save_load_watch::SaveOpened();
     return pOverlapped ? ERROR_IO_PENDING : result;
 }
 
