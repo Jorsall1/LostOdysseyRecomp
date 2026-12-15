@@ -240,7 +240,10 @@ void DecoderThreadSetup(const char* name)
 #if LO_PLATFORM_SWITCH
     // Free to run on any application core (core 2 preferred); new threads
     // otherwise stay on the creating core.
-    os::switch_platform::SetThreadIdealCore(0, 2);
+    const bool moved = os::switch_platform::MoveDecoderThreadOffGuestCores(name);
+    if (!moved) os::switch_platform::SetThreadIdealCore(0, 2);
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true)) LOG_NOTICE("native movie: {} thread on cores 3-5 at priority 0x2B: {}", name, moved ? "yes" : "no");
 #endif
 }
 

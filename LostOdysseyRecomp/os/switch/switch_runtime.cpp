@@ -2064,6 +2064,24 @@ void SetCurrentThreadPriority(int priority)
     SetThreadPriority(0, priority);
 }
 
+bool MoveDecoderThreadOffGuestCores(const char* name)
+{
+#if defined(__SWITCH2__)
+    static const bool enabled = [] {
+        const char* value = getenv("LO_DECODER_CORES");
+        return !value || value[0] != '0';
+    }();
+    constexpr uint64_t kWorkerCores = 0x38; // gpu/host_cores.h
+    if (!enabled || (ProcessCoreMask() & kWorkerCores) != kWorkerCores) return false;
+    const bool moved = RestrictCurrentThreadToCores(kWorkerCores);
+    if (moved) SetCurrentThreadPriority(0x2B);
+    return moved;
+#else
+    (void)name;
+    return false;
+#endif
+}
+
 int CurrentThreadPriority()
 {
     s32 priority = -1;
