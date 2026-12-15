@@ -13,6 +13,7 @@
 #include "register_snapshot.h"
 #include "render_timing.h"
 #include "shader_identity.h"
+#include "host_cores.h"
 #include <debug/frame_timing.h>
 #include <debug/perf_stats.h>
 #include <cpu/guest_thread.h>
@@ -839,6 +840,20 @@ namespace gpu
     {
         os::SetCurrentThreadName("GPU CmdProc");
         os::scheduling::PreferPerformanceCores();
+#if defined(__SWITCH2__)
+        // Opt-in (LO_CMDPROC_CORES=1): GPU CmdProc on cores 3-5 at priority 0x2B, off the guest's cores 0-2.
+        // Turn 83 measured CmdProc at 85-93% of a core on Canal Street beside Guest Main and the game's render
+        // thread. That build was reverted after one Continue hang that was never traced to this change, so it
+        // stays off by default here.
+        if (const char* value = getenv("LO_CMDPROC_CORES"); value && value[0] == '1') {
+            const uint64_t mask = os::switch_platform::ProcessCoreMask();
+            const bool moved = gpu::host_cores::WorkersOffGuestCores(mask) &&
+                os::switch_platform::RestrictCurrentThreadToCores(gpu::host_cores::kWorkerCores);
+            if (moved) os::switch_platform::SetCurrentThreadPriority(0x2B);
+            LOG_NOTICE("command processor: GPU CmdProc on cores 3-5 at priority 0x2B: {}",
+                moved ? "yes" : "refused, staying on 0-2");
+        }
+#endif
         const bool timingEnabled = frame_timing::Enabled();
         auto idleStart = std::chrono::steady_clock::time_point{};
         bool timingIdle = false;
