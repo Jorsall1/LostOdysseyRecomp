@@ -30,6 +30,7 @@
 #include <kernel/io/file_system.h>
 #include <host_ui/host_ui.h>
 #include <modding/fpi_index.h>
+#include <modding/mod_api.h>
 #include "wmv_stream.h"
 #if LO_PLATFORM_SWITCH
 #include <os/switch_platform.h>
@@ -307,6 +308,31 @@ void LogStatus(Movie& movie, const char* why)
 }
 }
 
+// A WMV in an active mod, overlay/movies/<name>.wmv (mv_00v.wmv), highest-precedence mod first. Only the picture is
+// replaced: the host decoder reads this file while the guest player still plays the disc's movie, so the audio, the
+// timing and the end of the movie stay the original's. The file should be WMV3 at the original's size and length.
+static bool LocateModWmv(const std::string& name, Location& location, std::string& modId)
+{
+    if (name.empty() || !modding::Enabled()) return false;
+    std::string stem = Lower(name);
+    if (stem.size() > 4 && stem.compare(stem.size() - 4, 4, ".wmv") == 0) stem.resize(stem.size() - 4);
+    for (const auto& mod : modding::ListMods())
+    {
+        if (mod.kind != modding::ModKind::Mod || !mod.active) continue;
+        const fs::path file = mod.folder / "overlay" / "movies" / (stem + ".wmv");
+        std::error_code ec;
+        if (!fs::is_regular_file(file, ec)) continue;
+        const uint64_t size = uint64_t(fs::file_size(file, ec));
+        if (ec || !size) continue;
+        location.archive = FileSystem::PathUtf8(file);
+        location.offset = 0;
+        location.size = size;
+        modId = mod.id;
+        return true;
+    }
+    return false;
+}
+
 // Movie start: open the video on the host as well.
 PPC_FUNC(sub_82815060)
 {
@@ -337,11 +363,28 @@ PPC_FUNC(sub_82815060)
         error = "no movie name";
     else if (videoTrack == -1)
         error = "movie has no video track";
-    else if (Locate(movie->name, location, error))
+    else
     {
-        movie->stream = std::make_unique<movie::WmvStream>();
-        if (!movie->stream->Open(location.archive, location.offset, location.size, videoTrack, error))
-            movie->stream.reset();
+        std::string modId;
+        if (LocateModWmv(movie->name, location, modId))
+        {
+            // Any video stream of the mod's file: its stream number need not match the disc's.
+            movie->stream = std::make_unique<movie::WmvStream>();
+            if (movie->stream->Open(location.archive, 0, location.size, 0, error))
+                LOG_NOTICE("native movie: {} picture from mod {} ({})", movie->name, modId, location.archive);
+            else
+            {
+                LOG_WARNING("native movie: {} from mod {} not usable ({}), using the disc's", movie->name, modId, error);
+                movie->stream.reset();
+                error.clear();
+            }
+        }
+        if (!movie->stream && Locate(movie->name, location, error))
+        {
+            movie->stream = std::make_unique<movie::WmvStream>();
+            if (!movie->stream->Open(location.archive, location.offset, location.size, videoTrack, error))
+                movie->stream.reset();
+        }
     }
     if (!movie->stream)
     {
