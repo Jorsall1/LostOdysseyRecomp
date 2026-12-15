@@ -1,5 +1,6 @@
 #include <stdafx.h>
 #include <os/logger.h>
+#include "save_load_watch.h"
 #include <algorithm>
 #include <atomic>
 #include <map>
@@ -274,6 +275,7 @@ void debug_menu::PollSceneLoads(uint8_t* base) {
         }
         const auto text = std::filesystem::path(name).u8string();
         LOG_NOTICE("scene load: map {} id={}", reinterpret_cast<const char*>(text.c_str()), id ? std::to_string(*id) : "-");
+        save_load_watch::SceneLoaded();
         BeginLoad("map " + std::string(reinterpret_cast<const char*>(text.c_str())));
         if (id) {
             pendingScene = MapScene(*id);
