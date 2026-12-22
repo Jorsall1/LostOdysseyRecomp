@@ -6,6 +6,7 @@
 #include <os/netlog.h>
 #include <os/switch_platform.h>
 #include <os/switch_cpu_profiler.h>
+#include <debug/save_load_watch.h>
 #include <os/suspend_clock.h>
 #include <switch.h>
 #include <switch/runtime/env.h>
@@ -1818,6 +1819,20 @@ void ExitWatchdogMain(void*)
                 movie::LogNativeMovieState();
                 std::fprintf(stderr, "[watchdog] movie diagnostics %d done\n", movieDumps);
             }
+        }
+        // A save opened for reading with no scene load 10 s later (debug/save_load_watch.h, the Continue hang).
+        // Three times per session at most.
+        static int saveDumps = 0;
+        if (saveDumps < 3 && save_load_watch::PendingMs() >= 10000 && !g_endHostThreads.load(std::memory_order_acquire) &&
+            !g_homeCloseRequested.load(std::memory_order_acquire))
+        {
+            save_load_watch::Take();
+            ++saveDumps;
+            std::fprintf(stderr, "[watchdog] save opened 10 s ago and no scene load: guest thread states\n");
+            DumpGuestThreadStates();
+            DumpHangWatch();
+            DumpFenceWaiters();
+            std::fprintf(stderr, "[watchdog] save-load diagnostics %d done\n", saveDumps);
         }
         // Stutter (2026-11-18, first battle: stretches of ~47 ms frames with the
         // command processor idle 43 ms of each, so the guest was late, not the
