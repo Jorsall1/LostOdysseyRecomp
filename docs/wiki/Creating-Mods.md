@@ -190,6 +190,10 @@ movie:mv_00v=movies/mv_00v.mp4
 
 `python tools/modding/lo_mod.py archive` packs `overlay/movies/*.mp4` into the `.loarc` like other files. It checks each video before packing: if `ffprobe` is installed it must be H.264, `yuv420p` and progressive, or the file is skipped with a message. It warns when the frame rate is outside 24-120 fps, the picture is not 16:9, or `moov` is after the video data.
 
+### On the Switch
+
+The Switch build cannot play MP4 replacements. With native movies (on by default on the Switch), a WMV file in an active mod's folder replaces the picture instead: `mods/my-cutscenes/overlay/movies/mv_00v.wmv` next to the `mod.ini` above. It must be WMV3 (Windows Media Video 9, like the disc's movies) at the original's frame size and length. The game still plays the original audio and subtitles and ends the movie at the original's time. Only loose files in the mod folder are read, not `.loarc` archives or `mod.ini` `movie:` lines. The runtime log shows `native movie: mv_00v.wmv picture from mod <id>` when the file is used, and why when it is not.
+
 ## Replace a model
 
 A mod can replace a 3D model with one you edited: a character, monster or moving object (a `SkeletalMesh`), or a map piece or other fixed object (`StaticMesh`, `StaticMeshRPG`), such as a building or a stretch of ground made more detailed. The new model keeps the original's materials, so it uses the original textures, or those of a [texture pack](#make-a-texture-pack-experimental). A character model also keeps the original's skeleton, so it moves with the game's own animations. Map pieces have more to keep in mind; see [Map pieces](#map-pieces-and-other-static-models).
