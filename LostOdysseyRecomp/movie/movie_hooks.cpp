@@ -362,6 +362,7 @@ PPC_FUNC(sub_82815060)
     movie->name = info ? MovieName(base, info) : std::string();
     std::string error;
     Location location;
+    bool fromMod = false;
     if (movie->name.empty())
         error = "no movie name";
     else if (videoTrack == -1)
@@ -374,7 +375,10 @@ PPC_FUNC(sub_82815060)
             // Any video stream of the mod's file: its stream number need not match the disc's.
             movie->stream = std::make_unique<movie::WmvStream>();
             if (movie->stream->Open(location.archive, 0, location.size, 0, error))
+            {
+                fromMod = true;
                 LOG_NOTICE("native movie: {} picture from mod {} ({})", movie->name, modId, location.archive);
+            }
             else
             {
                 LOG_WARNING("native movie: {} from mod {} not usable ({}), using the disc's", movie->name, modId, error);
@@ -400,6 +404,20 @@ PPC_FUNC(sub_82815060)
 
     const uint32_t player = PPC_LOAD_U32(m + 20);
     const uint32_t width = PPC_LOAD_U32(m + 120), height = PPC_LOAD_U32(m + 124);
+    // The game's textures have the original's size: a mod's file of another size cannot be shown, so the disc's
+    // video takes its place here (still on the host decoder).
+    if (player && fromMod && (width != movie->stream->Width() || height != movie->stream->Height()))
+    {
+        LOG_WARNING("native movie: {} from mod is {}x{}, the original is {}x{}: using the disc's", movie->name,
+                    movie->stream->Width(), movie->stream->Height(), width, height);
+        movie->stream = std::make_unique<movie::WmvStream>();
+        if (!Locate(movie->name, location, error) ||
+            !movie->stream->Open(location.archive, location.offset, location.size, videoTrack, error))
+        {
+            LOG_WARNING("native movie: {} uses the guest decoder ({})", movie->name, error);
+            return;
+        }
+    }
     if (!player || width != movie->stream->Width() || height != movie->stream->Height())
     {
         LOG_WARNING("native movie: {} uses the guest decoder (player {:#x}, textures {}x{})", movie->name, player, width,

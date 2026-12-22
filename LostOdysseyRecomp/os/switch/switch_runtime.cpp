@@ -1828,7 +1828,7 @@ void ExitWatchdogMain(void*)
         {
             save_load_watch::Take();
             ++saveDumps;
-            std::fprintf(stderr, "[watchdog] save opened 10 s ago and no scene load: guest thread states\n");
+            std::fprintf(stderr, "[watchdog] save opened 10 s ago and no load: guest thread states\n");
             DumpGuestThreadStates();
             DumpHangWatch();
             DumpFenceWaiters();

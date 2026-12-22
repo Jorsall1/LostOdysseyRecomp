@@ -103,6 +103,7 @@ void PublishLoading(uint8_t* base, const char* reason, bool activating = false) 
     loading = active;
     gpu::loading::SetLoading(active);
     if (active) {
+        save_load_watch::LoadStarted();
         loadStart = now;
         firstLoadTick = loaderTicks;
         ++loadNumber;
@@ -275,7 +276,7 @@ void debug_menu::PollSceneLoads(uint8_t* base) {
         }
         const auto text = std::filesystem::path(name).u8string();
         LOG_NOTICE("scene load: map {} id={}", reinterpret_cast<const char*>(text.c_str()), id ? std::to_string(*id) : "-");
-        save_load_watch::SceneLoaded();
+        save_load_watch::LoadStarted();
         BeginLoad("map " + std::string(reinterpret_cast<const char*>(text.c_str())));
         if (id) {
             pendingScene = MapScene(*id);

@@ -21,6 +21,7 @@
 #include <apu/xma.h>
 #include <hid/hid.h>
 #include <debug/map_info.h>
+#include <debug/save_load_watch.h>
 #include <os/logger.h>
 #include <os/thread_name.h>
 #include <os/detach_thread.h>
@@ -317,6 +318,7 @@ static int RunGuest(uint32_t entry)
     LOG_INFO("starting guest at {:#x}", entry);
     std::fprintf(stderr, "[boot] starting guest at %#x\n", entry);
     os::SetCurrentThreadName("Guest Main");
+    save_load_watch::MarkGuestMainThread();
     os::scheduling::PreferPerformanceCores(true);
 #if LO_PLATFORM_SWITCH
     // LO_MAIN_CORE=<core> keeps the busiest thread on one core: 2% more frames in the first battle, but it can't leave
